@@ -1,0 +1,105 @@
+version: "3.8"
+
+services:
+  __APP_ID__:
+    # webmentiond 1.4.3 is a Webmention receiver and sender for a
+    # personal website, by zerok, packaged unmodified from the
+    # official Docker Hub image zerok/webmentiond:v1.4.3
+    # (version-pinned for amd64 and arm64, verified from the
+    # Docker Hub API), not latest. Licence: GPL-3.0 (upstream
+    # LICENSE bundled verbatim as upstream-LICENSE.txt). The
+    # webmentiond name belongs to its upstream author and is not
+    # used to endorse this package; this app is not affiliated
+    # with or endorsed by zerok.
+    # This is a component for an external website, not a
+    # standalone NAS app: it only accepts mentions for domains
+    # the owner allows (see ALLOWED_TARGET_DOMAINS below), and
+    # the management UI login needs the owner's own SMTP server.
+    image: zerok/webmentiond:v1.4.3
+    container_name: __APP_ID__
+    restart: unless-stopped
+    # The image's WORKDIR (/var/lib/webmentiond) does not exist
+    # in the image, so run from /tmp instead; the server only
+    # uses absolute paths.
+    working_dir: /tmp
+    # The app data folder is mounted as /data: the SQLite
+    # database (/data/webmentiond.sqlite) and the generated
+    # secrets file (/data/.webmentiond-secrets, mode 600) live
+    # there. Deleting the app data folder deletes all mentions
+    # and the secrets.
+    volumes:
+      - /Volume1/DockerAppData/__APP_ID__:/data
+    # Single published port: host 19088 to container 8080,
+    # the Webmention receiver, the /get API and the /ui/
+    # management UI.
+    ports:
+      - "19088:8080"
+    # MAIL_HOST / MAIL_PORT / MAIL_FROM and AUTH_ADMIN_EMAILS
+    # are placeholders only: the server refuses to start
+    # without them, but the management UI email login only
+    # works once the owner sets a real SMTP server and admin
+    # e-mail address (see the entrypoint script and the app
+    # description). ALLOWED_TARGET_DOMAINS defaults to the
+    # example.com placeholder, which accepts nothing real; the
+    # owner must set it to their own site domain(s) for the
+    # receiver to accept mentions. No secret is packaged here.
+    environment:
+      - TZ=${TZ:-Asia/Shanghai}
+      - MAIL_HOST=${MAIL_HOST:-localhost}
+      - MAIL_PORT=${MAIL_PORT:-25}
+      - MAIL_FROM=${MAIL_FROM:-webmentiond@localhost}
+      - AUTH_ADMIN_EMAILS=${AUTH_ADMIN_EMAILS:-admin@localhost}
+      - ALLOWED_TARGET_DOMAINS=${ALLOWED_TARGET_DOMAINS:-example.com}
+    # The upstream entrypoint is replaced on purpose. It takes
+    # no secret or domain flags, and the server requires a JWT
+    # secret, admin e-mails and allowed target domains to
+    # start. This script generates the JWT secret (64 random
+    # characters) and the admin access key (32 random
+    # characters) once, stores them in
+    # /data/.webmentiond-secrets (mode 600) and reuses them on
+    # every restart, then starts the server as uid 1500. The
+    # admin access key gives a JWT through
+    # POST /authenticate/access-key, which authorises the
+    # /manage API without an SMTP server; the management UI
+    # e-mail login additionally needs the owner's SMTP server.
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        set -eu
+        mkdir -p /data
+        SECRET_FILE=/data/.webmentiond-secrets
+        if [ ! -f "$SECRET_FILE" ]; then
+          JWT_SECRET=$(tr -dc 'A-Za-z0-9' < /dev/urandom | head -c 64)
+          ACCESS_KEY=$(tr -dc 'A-Za-z0-9' < /dev/urandom | head -c 32)
+          printf 'AUTH_JWT_SECRET=%s\nACCESS_KEY=%s\n' "$JWT_SECRET" "$ACCESS_KEY" > "$SECRET_FILE"
+          chmod 600 "$SECRET_FILE"
+        fi
+        set -a
+        . "$SECRET_FILE"
+        set +a
+        exec /bin/webmentiond serve --addr 0.0.0.0:8080 --database /data/webmentiond.sqlite --auth-jwt-secret "$AUTH_JWT_SECRET" --auth-admin-access-keys "$ACCESS_KEY=admin" --auth-admin-access-key-jwt-ttl 24h --auth-admin-emails "${AUTH_ADMIN_EMAILS:-admin@localhost}" --allowed-target-domains "${ALLOWED_TARGET_DOMAINS:-example.com}"
+    # Runs as the unprivileged user 1500:1500, the user the
+    # upstream image already uses (USER 1500 in its build).
+    # The app data folder is writable by this user.
+    user: "1500:1500"
+    # Healthcheck: the management UI page answers 200 once the
+    # server is up. The image ships busybox wget and no curl.
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8080/ui/"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    # Third-party API disclosure: verifying a received
+    # webmention fetches the source URL (public addresses
+    # only; private, loopback and link-local addresses are
+    # refused by default), and sending a webmention contacts
+    # the target site. The management UI login sends mail
+    # through the owner's SMTP server when one is configured.
+    # No telemetry, no update check, no other outbound calls.
+
+x-app-meta:
+  web:
+    port: 19088
+    protocol: http
